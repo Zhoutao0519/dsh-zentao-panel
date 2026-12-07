@@ -984,6 +984,56 @@ dsh-client-ui-layout README + dsh-mnemon lib/client.js mountSkillsPanel/mountMne
   无轮次即立即追加），交付后点一次「处理 + 计划模式」看会话头部是否出现「计划」chip、agent 是否
   先出方案再要批准。
 
+### 4.26 Trae CN 3.4.28 升级后桥接失效：会话懒创建导致首次下发被取消（2026-12-07 真机修复）
+
+用户反馈「更新完 Trae 就无法正常工作了」：DSH 面板点「处理」→ Trae 被拉到前台，但 AI 面板停在
+新会话首页、没有任何消息；`~/.trae-cn/zentao-bridge/bridge.log` 里是
+`dispatch error workspace=d:\project\reach: Message dispatch was cancelled`。
+
+**根因（renderer.log + 源码 + 真机复现确认）**：
+- Trae 从旧版升级到 **3.4.28（VS Code 1.107.1，build 2026-11-30）**；
+- 新版 `workbench.action.chat.icube.open` 带 `{newChat:true, query}` 时，内部先
+  `createNewSession` 再 `sendPromptToSideChat`；而 3.4.28 的会话是**懒创建**的——
+  `createNewSession` 返回后 `getCurrentSessionId` 为**空**，第一次 `sendChatMessage` 才把
+  会话真正建出来，这条 in-flight 提交被会话初始化判为 `isCurrent()===false`：
+  `sendMessage error ... error: Message dispatch was cancelled`；
+- 证据：renderer.log 里 `sendMessage started` 后约 80ms 就 `sendMessage error ... cancelled`，
+  紧接着 `getCurrentSessionId` 出现该 session id；手动对同一会话再发一次即成功（面板出现消息、
+  agent 回复 OK）。
+- 旧版一次性路径因此**永远只发一次** → 任务停在「会话建了、消息没发」的状态。
+
+**修复（`trae-bridge/extension.js`，本地扩展，不随 npm 包发布）**：
+1. 先 `workbench.action.chat.icube.open`（**不带 query**）打开/聚焦 AI 面板，等 250ms；
+2. 显式 `workbench.action.icube.aiChatSidebar.createNewSession`，轮询
+   `icube.chat.getCurrentSessionId`；**current 变成空 = 新会话已暂存（成功信号）**——
+   旧实现要求 id 变成非空，在懒创建下永远等不到，直接 409；
+3. 用**不带 newChat** 的 `icube.open` 发送；plan 模式带
+   `slashCommand:{command:'plan',source:'builtin'}`；
+4. 首次 `Message dispatch was cancelled` 视为预期：等 `getCurrentSessionId` 出现新 id，
+   用 `icube.chat.getSessionRunningStatus` 确认不是 Running，再重试发送（实测第二次必成）；
+5. 缺 `createNewSession`/`getCurrentSessionId` 的旧版 Trae 自动回退到原来的
+   `{newChat:true}` 一次性路径（`sendLegacy`）。
+- 注册文件从 `<workspace-hash>.json` 改为 **`<workspace-hash>-<pid>.json`**（启动时清理同
+  workspace 里 pid 已退出的僵尸文件，`stop()` 只删自己的）。原因：同一工作区开两个窗口时，
+  旧命名会互相覆盖，关掉一个窗口会把另一个窗口的注册文件一起删掉，DSH 就再也找不到桥接
+  （本次排查中真实发生：主窗口桥接 38573 还活着，但 registry 被另一个窗口清空）。
+- 新增 `GET /diag`（Bearer）：命令可用性 + 当前会话 id + 状态；
+  新增 `POST /exec`（Bearer，**仅当 Trae 以 `ZENTAO_BRIDGE_DEV=1` 启动时注册**）用于调试命令。
+
+**实测（2026-12-07，Trae 3.4.28）**：普通下发 1.7s 成功（`attempts=2`）；plan 模式 1.5s 成功
+（`parsed_query` 带 plan 命令，面板先出计划）；连续两次下发各自落在新会话。
+
+**运维注意**：
+- 改完 `extension.js` 必须重启 Trae（扩展宿主不热更）；本次是把 Trae 进程杀掉后
+  `Trae CN.exe "D:\project\reach"` 重启。
+- 用 PowerShell `Start-Process` 拉起 Trae 时不要带着 `ELECTRON_RUN_AS_NODE=1`
+  （会被当成 Node 跑，报 `Cannot find module 'D:\project\reach'`）。
+- 桥接扩展装在 `~/.trae-cn/extensions/local.zentao-bridge-0.0.1/`（不在本仓库的
+  `node_modules` 里），升级 Trae/换机后要重新复制 `trae-bridge/` 并重启。
+- 现场排查顺序：`GET /diag` → `bridge.log` 的 `dispatch start/staged/send failed/send ok` →
+  `%APPDATA%\Trae CN\logs\<session>\window1\renderer.log` 里
+  `[ChatSessionService] sendMessage ...`。
+
 ## 剩余任务（按优先级）
 
 ### 1. 真机验证 M1+M2+M3（第一件事，代码全部完成）

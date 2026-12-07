@@ -5834,7 +5834,8 @@
        * 默认本周一至周日；日期校验与 host 同口径；生成失败只提示，不影响面板其他功能。
        */
       function WeeklyReportDialog(props) {
-        var defaults = weeklyDefaultRange(new Date());
+        var now = props.now && typeof props.now.getTime === 'function' ? props.now : new Date();
+        var defaults = weeklyDefaultRange(now);
         var start = useState(defaults.start);
         var end = useState(defaults.end);
         var draft = useState(null);

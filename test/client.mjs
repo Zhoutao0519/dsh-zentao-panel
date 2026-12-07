@@ -3181,6 +3181,8 @@ const wrRpcs = [];
 const wrDialog = TT.WeeklyReportDialog({
   rpc: async (endpoint, payload) => { wrRpcs.push({ endpoint, payload }); return { ok: true, value: wrDraft }; },
   onClose: () => {}, toast: () => {},
+  // 固定“今天”，否则默认日期跟着系统时钟走，测试只在 2026-11-23 那周通过。
+  now: new Date(2026, 10, 25, 10, 0, 0),
 });
 const wrNodes = walkAll([wrDialog]);
 const wrText = wrNodes.map(textOf).join('');

@@ -2,6 +2,25 @@
 
 本项目所有显著变更记录于此。版本号遵循 SemVer。
 
+## [0.7.1] - 2026-12-07
+
+### 修复
+
+- **Trae 3.4.28（VS Code 1.107.1）升级后「处理 → Trae」发不出去**：新版 Trae 的 AI 会话改为懒创建，
+  `workbench.action.chat.icube.open` 带 `{newChat:true,query}` 时第一次发送会被会话初始化取消
+  （`Message dispatch was cancelled`），旧桥接只发一次，任务永远停在新会话首页。桥接扩展改为分步下发：
+  打开面板 → 显式建新会话 → 发送 → 首次被取消后等新会话 id 出现再重试（重试前查运行状态，避免重复
+  投递），旧版 Trae 自动回退原路径；注册文件改为 `<workspace-hash>-<pid>.json`，修复同一工作区多窗口
+  互相覆盖/删除注册导致桥接「失联」。**桥接扩展源码在仓库 `trae-bridge/`，不随 npm 包发布**；需要
+  Trae 下发的用户请从仓库更新该目录到 `~/.trae-cn/extensions/local.zentao-bridge-0.0.1/` 并重启 Trae。
+- **周报弹层默认日期的测试依赖系统时钟**：`WeeklyReportDialog` 支持传入 `now`，测试固定到 2026-11-25
+  （此前只在 2026-11-23 那一周能通过）。生产默认行为不变。
+
+### 维护
+
+- `trae-bridge` 新增 `GET /diag` 诊断；`POST /exec` 仅在 `ZENTAO_BRIDGE_DEV=1` 时启用。
+- CLAUDE.md 补 §4.26：Trae 3.4.28 会话懒创建的排查与修复记录。
+
 ## [0.7.0] - 2026-11-26
 
 ### 变更
