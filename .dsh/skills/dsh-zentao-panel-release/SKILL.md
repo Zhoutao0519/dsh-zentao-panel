@@ -52,6 +52,12 @@ disable-model-invocation: true
    gh release view vX.Y.Z --json name,tagName,url
    npm view @zhoutao0519/dsh-zentao-panel version dist-tags --cache "$PWD/.npm-cache-tmp"
    ```
+   ⚠️ **本包/账号启用了 staged publishing（2026-12-07 起确认）**：CI 的 `publish` job 只是把版本送进
+   暂存区；维护者要登录 npmjs.com → 包页面 → **Staged publishes** → 用 2FA 批准 `X.Y.Z`，版本才真正
+   上线。批准前 `npm view` 看不到该版本，registry 里只有 `0.0.0-stage` 占位；此时再跑 `npm publish`
+   会报 `409 Cannot publish over previously staged version`（说明已经暂存成功，去批准即可，不要重复发）。
+   批准后再跑一次 `npm view` 核对；CI 的 `publish` job 若在批准前红掉，批准后 `gh run rerun --failed`
+   即可（它会走「已存在则跳过」分支变绿）。
 7. **收尾**：
    ```bash
    rm -rf .npm-cache-tmp && git status --short
@@ -98,6 +104,13 @@ disable-model-invocation: true
 - **本机 `npm publish` 只用于新包第一次**：信任发布只对已存在的包生效，所以 0.7.0 是手动发的；
   之后一律走 CI，不要再本机发（会绕过版本闸门与 provenance，还可能用错 dist-tag）。
   真遇到 401/404 先确认是不是又在没配置 trusted publisher 的情况下本机发，再查 npm 包设置。
+- **⚠️ setup-node 的占位 token 会挡住 OIDC（2026-12-07 修复）**：`actions/setup-node` 传了
+  `registry-url` 且没有 `NODE_AUTH_TOKEN` 时，会写入占位值 `XXXXX-XXXXX-XXXXX-XXXXX`（见
+  setup-node `src/authutil.ts`），npm 把它当真实 token 用 → `PUT ... 404`，并且不会走 trust publishing。
+  workflow 已移除 `registry-url`，**不要加回去**；需要 registry 时用 npm 默认值即可。
+- **⚠️ 本机 npm 6.9 发布只会「暂存」**：本包启用 staged publishing 后，`npm publish` 会打印
+  `+ pkg@ver` 但退出码可能非 0，版本进入暂存区；再发一次是 `409 Cannot publish over previously
+  staged version`。这不是失败，去 npmjs.com 用 2FA 批准；批准后 `npm view` 才有版本。
 - **tag 与版本不一致**：CI 报 `tag vX.Y.Z 与 package.json version … 不一致` → 改 `package.json` 后重打 tag 再推
   （`git tag -f` + 强制推，或删远端 tag 重打），不要靠重跑 workflow 绕。
 - **轻量 tag 不随 `--follow-tags` 推送**：`git tag vX.Y.Z` 建的是轻量标签，`--follow-tags` 只带附注标签；

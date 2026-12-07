@@ -52,6 +52,13 @@ lhb999，**不能**从本仓库发布）：改 `package.json` 的 `version` + �
 （[docs](https://docs.npmjs.com/trusted-publishers/)）。
 workflow 改动验证：`actionlint`（带 shellcheck）零告警；版本闸门可用 `GITHUB_REF_NAME=vX.Y.Z` 本地复跑。
 
+> 2026-12-07：npm 包启用了 **staged publishing**（人工 2FA 批准）。`npm publish` / CI 只把版本送进
+> 暂存区，需维护者在 npmjs.com 包页面 → **Staged publishes** 用 2FA 批准后版本才可见（批准前
+> `npm view` 看不到该版本，registry 里只有 `0.0.0-stage`）；此时再 `npm publish` 会报
+> `409 Cannot publish over previously staged version`。CI 的 `publish` job 之前一直 404，根因是
+> `actions/setup-node` 传了 `registry-url` 后会注入占位 `NODE_AUTH_TOKEN=XXXXX-XXXXX-XXXXX-XXXXX`，
+> npm 拿它当 token 用并挡住 OIDC；workflow 已移除 `registry-url`，**不要再加回去**。
+
 > 2026-11-26：`trae-bridge/` 是本地 Trae 桥接扩展源码（不随 npm 包发布）；改 host/client 代码后
 > 本地验证用 `npm pack` + `plugin_manager install_bundle file:<tgz>` 最快，装完需重启一次宿主清模块缓存。
 
