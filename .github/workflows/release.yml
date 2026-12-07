@@ -36,6 +36,9 @@ jobs:
   # ⚠️ 新包第一次必须手动 `npm publish --access public`（信任发布只对已存在的包生效），
   # 之后在 npm 包设置里加 trusted publisher：owner=Zhoutao0519, repo=dsh-zentao-panel, workflow=release.yml。
   # 不要改回上游包 dsh-zentao-panel——它属于 lhb999，从本仓库发布会 404。
+  # ⚠️ 如果包/账号启用了 staged publishing：本 job 只负责把版本送进暂存区，
+  # 维护者需在 npmjs.com 的包页面 → Staged publishes 用 2FA 批准后版本才可见
+  # （批准前 `npm view` 看不到该版本，registry 里只有 0.0.0-stage 占位）。
   publish:
     needs: release
     runs-on: ubuntu-latest
@@ -45,11 +48,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # Node 24 + npm >= 11.5.1 才支持信任发布，下面一步再显式升一次 npm 兜底
+      # Node 24 + npm >= 11.5.1 才支持信任发布（OIDC），下面一步再显式升一次 npm 兜底。
+      # ⚠️ 不要传 registry-url：actions/setup-node 在没配 token 时会写入
+      # NODE_AUTH_TOKEN=XXXXX-XXXXX-XXXXX-XXXXX 占位值（见 setup-node src/authutil.ts），
+      # npm 会把它当真实 token 用 → PUT 404，并且挡住 OIDC 信任发布。
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-          registry-url: 'https://registry.npmjs.org'
 
       - name: Upgrade npm
         run: npm install -g npm@latest && npm --version
