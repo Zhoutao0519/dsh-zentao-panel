@@ -41,6 +41,22 @@ Trae 自己的 AI 面板命令是 `workbench.action.chat.icube.open`。
 实测（2026-12-07，Trae 3.4.28）：普通下发约 1.7s、计划模式约 1.5s 成功，
 消息落在各自的新会话里。
 
+## 计划模式与自定义 agent（2026-12-07）
+
+Trae 3.4.28 的**原生计划模式**只对内置 `Agent`（solo_agent）、`SOLO Coder`（solo_coder）、
+`UI Builder`（ui_builder）生效；自定义 agent（如「AngularJS大师」，type=custom）被请求构建器里的
+agent-type 门禁排除（`is_in_plan_mode` 不会置位），`/plan` 斜杠命令只会显示一个 Plan 标签，
+agent 照样直接写代码。
+
+因此本扩展在 `planMode` 下发时会于任务背景末尾追加「计划模式要求」：
+先输出完整实施计划、等确认后再改代码、本轮只做只读分析。这样：
+
+- 自定义 agent：会先出文字计划（实测不创建/修改业务文件）；
+- 内置 `Agent`：原生计划模式照常生成计划文档 + 「是的，执行此方案 / 修改方案 / 暂不执行」批准按钮。
+
+想要原生计划文档/批准按钮的体验，把 Trae 的 agent 切到内置「Agent」即可；桥接侧不做 agent 切换，
+避免覆盖你选的自定义 agent。
+
 ## 安装
 
 把 `trae-bridge/` 目录复制到 Trae CN 的用户扩展目录：

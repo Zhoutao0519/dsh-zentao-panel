@@ -1041,7 +1041,36 @@ dsh-client-ui-layout README + dsh-mnemon lib/client.js mountSkillsPanel/mountMne
   `%APPDATA%\Trae CN\logs\<session>\window1\renderer.log` 里
   `[ChatSessionService] sendMessage ...`。
 
-## 剩余任务（按优先级）
+### 4.27 Trae 3.4.28 计划模式对自定义 agent 失效（2026-12-07 真机定位 + 兜底）
+
+用户反馈「plan 模式不能正常出计划，直接开始写代码」：DSH 弹层勾选「计划模式」后，Trae 里的
+agent 仍然直接改文件。排查结论：**不是 §4.26 的分步下发改坏的，是 Trae 3.4.28 的 agent 类型门禁**。
+
+- **复现证据**：用户 16:09 的 plan 下发（session `6b1669ae...`，query 带 `/plan`）在 renderer.log 的
+  metadata 里是 `agent_type:"custom"`、`agent_name:"AngularJS大师"`、`is_in_plan_mode:null`；
+  同一条消息的 `parsed_query` 里 plan 命令是在的，所以不是桥接没带 plan。
+- **Trae 源码（ai-modules-chat dist）**：
+  - `createChatRequestObject` 里 `(0,U.M$)(w) && (N.is_in_plan_mode=t, ...)`，`M$` = 93332 模块的
+    `Vn`：只有 `solo_agent` / `solo_coder` / `ui_builder` 三种 agent 类型返回 true；
+  - `custom`（自定义 agent）直接 false → `is_in_plan_mode` 根本不写，`/plan` 只剩一个消息标签。
+  - 另有一条 V2 路径 `applySlashCommandModes(e,t)` 会把 `is_in_plan_mode` 写到 **IDE context**
+    （`request.ide.is_in_plan_mode`），但 3.4.28 的 Agent 后端对自定义 agent 不据此进计划模式。
+- **对照实测**：
+  - 把 Trae 的当前 agent 切成内置 **「Agent」**（`solo_agent`）后，同样的桥接 plan 下发会生成
+    `.trae/documents/plan-xxx.md` 计划文档 + 「是的，执行此方案 / 修改方案 / 暂不执行」批准按钮，
+    不写业务文件 → **原生计划模式正常**；
+  - 切回自定义「AngularJS大师」后，`/plan` + plan 指令可以出文字计划，但原生计划卡片不出现。
+  - 怎么切：状态库 `%APPDATA%\Trae CN\User\globalStorage\state.vscdb` 的
+    `currentAgentData_<userId>` / `session_agent_map` 能看到当前 agent；实测可用内部命令
+    `icube.chat.sendToAgentNonBlocking` 的 `{agentName:"Agent"}` / `{agentName:"AngularJS大师"}`
+    切回（会顺带发一条消息，测试后要清理）。
+- **兜底（2026-12-07 已改）**：`trae-bridge/extension.js` 在 `planMode` 下会于任务背景末尾追加
+  「计划模式要求」段（先出完整计划、确认前不改文件、只做只读分析）。自定义 agent 会先出计划
+  （实测 plan-probe3 只输出实施计划、未创建文件）；内置 Agent 的原生计划模式照常生效。
+  ⚠️ 原生计划文档/批准按钮只有内置 Agent 有；要那个体验就把 Trae 的 agent 切到「Agent」。
+- **不是本次发布引入**：旧的一次性 `{newChat:true, slashCommand}` 路径（不经过我们的建会话/重试）
+  在 3.4.28 + 自定义 agent 下同样得到 `is_in_plan_mode:null`，已用 `/exec` 实测确认。
+
 
 ### 1. 真机验证 M1+M2+M3（第一件事，代码全部完成）
 重载 DSH Desktop（client 改动 ⌘R 即可；host 改动才需要重装 + 重启）→ 左侧栏应在

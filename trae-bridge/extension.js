@@ -25,6 +25,15 @@
 // Older Trae builds without the session commands keep the legacy one-shot
 // `{newChat:true}` behavior.
 //
+// Plan mode: Trae 3.4.28 only enables its native plan mode for the built-in
+// `Agent` (solo_agent), `SOLO Coder` (solo_coder) and `UI Builder` (ui_builder)
+// agents — custom agents (e.g. "AngularJS大师") are excluded by an agent-type
+// gate in the chat request builder, so a `/plan` slash command alone still
+// makes the agent write code. We therefore append an explicit
+// "plan first, do not modify files" instruction to every plan-mode prompt as a
+// fallback. It is harmless for the built-in agents (native plan mode still
+// applies) and makes custom agents produce a plan instead of code.
+//
 // Security: binds 127.0.0.1 only, bearer token generated per window, fixed
 // commands, no arbitrary command execution.
 
@@ -45,6 +54,16 @@ const MAX_BODY = 8 * 1024 * 1024;
 // Debug-only command runner (`POST /exec`), enabled when Trae is launched with
 // ZENTAO_BRIDGE_DEV=1. Never enabled in normal use.
 const DEV_EXEC = process.env.ZENTAO_BRIDGE_DEV === '1';
+
+// Appended to plan-mode prompts. See the plan-mode note at the top of the file:
+// native plan mode is unavailable for custom Trae agents, so the prompt itself
+// must enforce "plan first, no writes".
+const PLAN_MODE_INSTRUCTION = [
+  '## 计划模式要求（必须遵守，优先于上面的执行要求）',
+  '1. 先只输出完整实施计划：目标、步骤、涉及文件、风险、验证方式。',
+  '2. 在我明确回复「确认 / 开始」之前，不要创建、修改、删除任何文件，也不要执行会改变工作区的命令。',
+  '3. 本轮只做只读分析（读文件、搜索）；等我确认后再执行。',
+].join('\n');
 
 // Session staging budget. Keep the whole request comfortably below the DSH
 // host's 15s bridge timeout (typical run is ~2s).
@@ -227,6 +246,10 @@ function buildQuery(body) {
     query += '\n\n## 截图（工作区内，可直接读取）\n\n' + relImages.map((p) => '- ' + p).join('\n');
   }
   return query;
+}
+
+function withPlanInstruction(query) {
+  return String(query).replace(/\s+$/, '') + '\n\n' + PLAN_MODE_INSTRUCTION + '\n';
 }
 
 // ───────────────────────── Trae chat staging ─────────────────────────
@@ -421,7 +444,11 @@ async function dispatch(body) {
   // the chat UI into the input box and never reaches the agent as a command.
   // The host may also prefix the query (older hosts do); strip it here.
   const planMode = body.planMode === true || /^\/plan(?:\s|$)/i.test(rawQuery);
-  const query = planMode ? rawQuery.replace(/^\/plan(?:\s+|$)/i, '') : rawQuery;
+  let query = planMode ? rawQuery.replace(/^\/plan(?:\s+|$)/i, '') : rawQuery;
+  if (planMode) {
+    query = withPlanInstruction(query);
+    log('plan mode: appended plan-first instruction fallback (custom agents cannot use native plan mode)');
+  }
 
   const staged = commands.has(NEW_SESSION_COMMAND) && commands.has(CURRENT_SESSION_COMMAND);
   log(`dispatch start workspace=${current} queryChars=${query.length} planMode=${planMode} staged=${staged}`);
