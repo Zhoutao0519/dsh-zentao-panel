@@ -46,6 +46,9 @@ disable-model-invocation: true
    git ls-remote --tags origin | tail -5   # 核对远端已出现该 tag
    ```
 6. **核对 CI 发布结果**：
+   ⚠️ **2026-12-18 实测：CI 的 `publish` job 从未真正成功过**（0.6.x / 0.7.0 / 0.7.2 均 failure；
+   0.7.1 显示 success 是因为 `exists=true` 把 `Publish to npm` 跳过了，属假绿）。三个版本实际都是
+   **本机 `npm publish`** 发的。所以下面「批准后 rerun」这条路当前走不通——**先看 §「CI publish 一直失败」**。
    ```bash
    gh run list --workflow=release.yml --limit 3
    gh run watch "$(gh run list --workflow=release.yml --limit 1 --json databaseId --jq '.[0].databaseId')" --exit-status
@@ -98,6 +101,18 @@ disable-model-invocation: true
 
 ## Pitfalls
 
+- **⚠️ CI publish 一直失败（2026-12-18 确认，尚未修复）**：`Publish to npm` step 在 1 秒内就失败
+  （不是网络超时，是立即被拒）。已排除：`registry-url` 占位 token（workflow 已移除）、版本闸门、
+  npm 版本过旧（`Upgrade npm` 成功）、包不存在。日志拿不到（`actions/jobs/{id}/logs` 需 admin；
+  本机也没装 `gh`），但 check-run annotations 公开可读：
+  `GET /repos/{owner}/{repo}/check-runs/{job_id}/annotations`——0.7.2 只有一句
+  `Process completed with exit code 1`。
+  **最可疑**：npmjs.com 的 trusted publisher 配置**已过期**（规则是配好后 2 天内必须完成首次发布，
+  否则删除重建；0.7.0 是 2026-11-26 本机手动发的，此后 CI 从未成功）。
+  **当前可靠路径**：本机 `npm publish --access public`（`~/.npmrc` 有有效 token，
+  `npm whoami` → zhoutao0519）。staged publishing 下会打印「Your package is being processed」，
+  **约 2 分钟后 registry 才出现版本**，别急着判定失败；退出码可能是 1，以 registry 为准。
+  沙箱下用 `npm_config_cache="$PWD/.npm-cache-tmp"` 绕开 `~/.npm` 不可写，用完删掉。
 - **沙箱下 `~/.npm` 不可写**：只影响本机跑 npm 命令（如第 5 步的 `npm view` 核对）——报
   "Log files were not written… ~/.npm/_logs" 时用工作区临时缓存 `--cache "$PWD/.npm-cache-tmp"` 绕开，用完删掉。
   这条**与发布令牌无关**。

@@ -1120,6 +1120,49 @@ agent 仍然直接改文件。排查结论：**不是 §4.26 的分步下发改�
   + 模型目录 3 项（新名字 / 两代并存优先新名 / 只有旧名字仍可用）+ 执行方式 2 项（默认恒 dsh 不沿用上次 /
   下拉两个选项齐全）。
 
+### 4.29 v0.7.2 发版遗留：CI 信任发布从未成功过（2026-12-18）
+
+**结论先说**：0.7.2 已发布（`latest=0.7.2`，gitHead `609e254` 与 tag 一致），但**不是 CI 发的**——
+CI 的 `publish` job 失败了，版本是**本机 `npm publish`** 补发的。而且这不是偶发：
+
+| 版本 | GitHub Release | CI publish job | 实际发布方式 |
+|---|---|---|---|
+| 0.7.0 | ✅ | ❌ failure | 本机（node 22 / npm 10.9.4） |
+| 0.7.1 | ✅ | ⏭ **skipped**（`exists=true`，版本早就在 registry 上） | 本机（node 10 / npm 6.9） |
+| 0.7.2 | ✅ | ❌ failure | 本机（node 10 / npm 6.9） |
+
+**所以 SKILL.md 里「之后一律走 CI」这句目前是不成立的**：0.7.1 那次 job 显示 success 只是因为
+`Check registry for existing version` 判定「已存在」把 `Publish to npm` 跳过了，属于假绿。
+真正的 OIDC 信任发布**一次都没跑通过**。再往前 0.6.x 两次也是 failure。
+
+**排查线索（下次接手从这里开始，别再从零试）**：
+- 失败极快：0.7.2 的 `Publish to npm` 03:03:12 开始、03:03:13 结束（1 秒）——不是网络/超时，
+  是**立即被拒**（401/403/E404/EPUBLISHCONFLICT 这类）。
+- **拿不到日志**：`actions/jobs/{id}/logs` 返回 `403 Must have admin rights`（当前无 GitHub token，
+  本机也没装 `gh`）。但 **check-run annotations 是公开可读的**，能拿到哪一步失败：
+  `GET /repos/{o}/{r}/check-runs/{job_id}/annotations`——0.7.2 只给出
+  `Process completed with exit code 1`（line 43 = publish job），**没有 npm 的具体错误文本**。
+  要拿到真错误，需要有 admin 权限的人打开 run 页面看日志，或在 workflow 里把 npm 输出落到
+  `::error::` 注解/artifact 上。
+- 已排除：`registry-url` 占位 token（0.7.2 的 workflow 已没有该参数）；版本闸门通过；npm 已升到 latest
+  （`Upgrade npm` step success）；包确实存在（0.7.0 已手动发过）——所以不是「信任发布只对已存在的
+  包生效」那条老坑。
+- 待查方向：① npmjs.com 包设置里的 trusted publisher 是否还挂着（**配好后 2 天内必须首次发布，
+  否则配置过期要删掉重建**——0.7.0 是 2026-11-26 手动发的，此后从未通过 CI 发成功，
+  极可能**早就过期**）；② 账号启用了 staged publishing（2026-12-07 确认）会不会让 OIDC 发布走
+  另一条需要 2FA 的路径；③ `permissions: id-token: write` 是否被组织策略限制。
+
+**本机补发命令（已验证可用）**：`~/.npmrc` 里有有效 token（`npm whoami` → zhoutao0519），
+`npm publish --access public` 即可；本机 npm 是 6.9 但能成功（staged 提示会打印
+「Your package is being processed」，约 2 分钟后 registry 才出现版本，别急着判定失败）。
+沙箱下 `~/.npm` 不可写，用 `npm_config_cache="$PWD/.npm-cache-tmp"` 绕开，用完删掉。
+
+**另一个坑（2026-12-18 实测）**：本机 `.../profiles/desktop/node_modules/@zhoutao0519/dsh-zentao-panel`
+**是复制品不是 `link:` 符号链接**（`LinkType` 为空、Target 为空）。改完仓库代码**不会**自动进已装插件，
+必须把 `client/`、`lib/`、`package.json`、两个 README、CHANGELOG、`cordis.patch.yml` 覆盖过去
+（或 `npm pack` + `plugin_manager install_bundle file:<tgz>`）。CLAUDE.md 早先写的「link: 直连、
+重启即生效」在这台机器上**不成立**——判断方法：比对 `Get-FileHash client/client.js` 与仓库是否一致。
+
 
 ### 1. 真机验证 M1+M2+M3（第一件事，代码全部完成）
 重载 DSH Desktop（client 改动 ⌘R 即可；host 改动才需要重装 + 重启）→ 左侧栏应在
