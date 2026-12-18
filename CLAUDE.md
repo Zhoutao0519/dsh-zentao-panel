@@ -1071,6 +1071,55 @@ agent 仍然直接改文件。排查结论：**不是 §4.26 的分步下发改�
 - **不是本次发布引入**：旧的一次性 `{newChat:true, slashCommand}` 路径（不经过我们的建会话/重试）
   在 3.4.28 + 自定义 agent 下同样得到 `is_in_plan_mode:null`，已用 `/exec` 实测确认。
 
+### 4.28 弹层选不了模型 / 默认执行方式 / 关联需求带入（2026-12-18 真机三连修）
+
+用户在 DSH 面板里点「处理」后的三个反馈，**全部仅 client 改动，⌘R 生效**（host 无改动）：
+
+**① 模型下拉只剩「默认模型」——DSH 换了方法名**
+- 现象：弹层「模型 / 思考强度」退化成单项，看起来像插件不支持选模型。
+- 根因：宿主把模型目录的远程方法从 **`remote.session.modelCatalog`** 挪到了
+  **`remote.models.catalog`**（DSH 0.3.0-rc.3 的 typert 描述里是 `modelController` 服务的
+  `models/catalog`，命名空间服务名按 `remote.${namespace}` 生成，api-gateway
+  `remoteServiceKey(namespace)`）。插件只认旧名字 → `catalogP` 恒 null → `modelGroups` 为空。
+- 核验办法（不用连真机）：`resources/app.asar` 用 Node 读 asar header 抽文件（`asar`/`npx` 在
+  sandbox 里 EPERM），看 `dsh-api-remotes/lib/client.js` 里有没有 `modelCatalog` 字符串——
+  0.3.0-rc.3 里没有，只有 `"models/catalog":{service:`modelController`…}`。
+- 修法：`collectDispatchContext` 依次试 `remote.models.catalog` → `remote.session.modelCatalog`
+  → `remote.session.catalog`，**新的优先、旧的兜底**（0.2.x 老宿主仍可用）。⚠️ 别再写回单个名字。
+- ⚠️ 同一版 DSH 里 `selectModel` 仍在 `remote.session`（typert `session/selectModel`），没变。
+- 另注：这两个服务都不在 cordis_inspect 的 Service 目录里（命名空间服务是动态装的），
+  所以 `cordis_inspect` 查 `remote.models` / `remote.session` 会报 no catalogued Service——正常。
+
+**② 「执行方式」默认值改成 DSH 会话（用户明确要求）**
+- 旧逻辑 `execTarget = useState(canTrae && (testcase || lastTrae.target === 'trae') ? 'trae' : 'dsh')`：
+  只要用 Trae 下发过一次，之后每次「处理」都默认 Trae（`saveTraeLast` 记着 target），
+  想用 DSH 得每次手动切回来。
+- 现在 `useState('dsh')` 恒默认 DSH。`saveTraeLast` 照旧保存工作区/模式/复用窗口（切过去时不丢配置），
+  只是 **target 不再影响默认值**。`lastTrae` 仍用于 Trae 面板的默认目录。
+- 「写用例」也不再默认 Trae（原 `testcase` 短路已删）：DSH 只能出草稿，弹层 note 里已写明
+  「要自动创建用例请选择本地 Trae CN」。
+
+**③ 下发时带入关联需求正文 + 截图（DSH 链路对齐 Trae）**
+- 用户原话「发送任务是没有将需求文档带入」：截图里 #6676 是任务，真正要做的东西在关联需求 #3755 里。
+  Trae 链路早就在 `lib/trae.mjs` 的 `enrichTaskMd` 里补详情 + 关联需求 + 需求截图；**DSH 链路没有**。
+- 新增三个纯函数（都在 `client/client.js`「关联需求带入」块，已进 `_test`）：
+  - `storyRefOf(card, detail)` → `{id, title}`；`story` 卡片自身返回 null（别把需求当自己的关联需求）；
+  - `storySectionMarkdown(story, storyDetail)` → `### 关联需求 #id：标题` + 正文（正文空时给
+    「该需求没有文字描述」而非静默留空）；
+  - `enrichWithStory(rpc, cards, md, images)` → `{md, images, stories}`：逐条
+    `rpc('zentao.detail', {kind:'story', id})`，正文拼到末尾，需求 `images` 按 url 去重追加在卡片图之后、
+    总数仍 ≤20（DSH 单消息上限）；正文已含「关联需求 #id」则跳过（重复下发/自定义模板不重复拼）；
+  - `storyNoteText(stories)` → toast 附注「（已带入关联需求 #3755）（1 条关联需求详情读取失败）」。
+- 接入点在 `sendDispatch` 的 `prepared.then`：**`toTrae` 时跳过**（host 那边会做，免得同一份需求拉两遍），
+  `payload.story === false` 也可显式关掉。拼在 `DSH_PURPOSE_HEADERS` 之后、`appendInstruction`
+  之前——「## 处理要求」仍然是最后一段。
+- 失败不挡下发：需求详情读失败 → 小节里写「（需求详情读取失败，请到禅道 #id 查看）」+ `fetched:false`；
+  批量时按卡去重（同一需求只拉一次）。
+- 测试：`test/client.mjs` 新增 12 项（storyRefOf 四态 / 小节标题与空正文 / 拉取与拼接 / 截图去重追加 /
+  stories 元数据 / 读失败标注 / 正文已含则跳过 / 无关联需求不发 RPC / 20 张上限 / storyNoteText 三态）
+  + 模型目录 3 项（新名字 / 两代并存优先新名 / 只有旧名字仍可用）+ 执行方式 2 项（默认恒 dsh 不沿用上次 /
+  下拉两个选项齐全）。
+
 
 ### 1. 真机验证 M1+M2+M3（第一件事，代码全部完成）
 重载 DSH Desktop（client 改动 ⌘R 即可；host 改动才需要重装 + 重启）→ 左侧栏应在

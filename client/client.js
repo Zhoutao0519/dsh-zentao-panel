@@ -1314,6 +1314,95 @@
       }
 
       /**
+       * 关联需求引用（2026-12-18 用户要求「发送任务时把需求文档带入」）：
+       * 任务/Bug 常挂在某个需求下（列表卡与 v1 详情都有 storyId/storyTitle），
+       * 正文往往只有一句，真正要做的东西在需求里。story 卡片自身不算。
+       */
+      function storyRefOf(card, detail) {
+        if (!card || card.kind === 'story') return null;
+        var id = Number((detail && detail.storyId) || card.storyId) || 0;
+        if (!id) return null;
+        var title = String((detail && detail.storyTitle) || card.storyTitle || '').trim();
+        return { id: id, title: title };
+      }
+
+      /** 关联需求小节（标题 + 需求正文）。正文为空也留一行说明，免得分不清「没读到」还是「没带」。 */
+      function storySectionMarkdown(story, storyDetail) {
+        if (!story) return '';
+        var title = String((storyDetail && storyDetail.title) || story.title || '').trim();
+        var lines = ['### 关联需求 #' + story.id + (title ? '：' + title : '')];
+        var spec = stripImageMarkers((storyDetail && storyDetail.desc) || '');
+        lines.push(spec || '（该需求没有文字描述，请到禅道查看）');
+        return lines.join('\n');
+      }
+
+      /**
+       * 把关联需求正文与截图补进任务背景（DSH 链路；Trae 链路由 host 的 enrichTaskMd 负责，
+       * 见 lib/trae.mjs）。逐条 rpc('zentao.detail', {kind:'story'}) 取详情：
+       * - 读失败不挡下发：小节里写明「读取失败」，不让用户以为带进来了；
+       * - 正文已含「关联需求 #id」→ 跳过（重复下发/自定义模板不重复拼）；
+       * - 截图按 url 去重追加在卡片图之后，总数仍受 DSH 单消息 20 张上限约束。
+       * 返回 {md, images, stories:[{id,title,fetched}]}——stories 用于结果文案。
+       */
+      function enrichWithStory(rpc, cards, md, images) {
+        var base = {
+          md: String(md == null ? '' : md),
+          images: Array.isArray(images) ? images.slice() : [],
+          stories: [],
+        };
+        var refs = [], seenId = {};
+        var list = Array.isArray(cards) ? cards : [];
+        for (var i = 0; i < list.length; i++) {
+          var ref = storyRefOf(list[i], null);
+          if (!ref || seenId[ref.id]) continue;
+          seenId[ref.id] = true;
+          refs.push(ref);
+        }
+        if (!refs.length || typeof rpc !== 'function') return Promise.resolve(base);
+
+        var loads = refs.map(function (r) {
+          return Promise.resolve()
+            .then(function () { return rpc('zentao.detail', { kind: 'story', id: r.id }); })
+            .then(function (res) {
+              return { ref: r, detail: (res && res.ok && res.value) ? res.value : null };
+            }, function () { return { ref: r, detail: null }; });
+        });
+
+        return Promise.all(loads).then(function (rs) {
+          var out = { md: base.md, images: base.images, stories: [] };
+          var seenUrl = {};
+          for (var u = 0; u < out.images.length; u++) {
+            var iu = out.images[u] && out.images[u].url;
+            if (iu) seenUrl[iu] = true;
+          }
+          var blocks = [];
+          for (var j = 0; j < rs.length; j++) {
+            var story = rs[j].ref, d = rs[j].detail;
+            if (out.md.indexOf('关联需求 #' + story.id) >= 0) continue; // 已在正文里
+            var sec = storySectionMarkdown(story, d);
+            if (!d) sec += '\n（需求详情读取失败，请到禅道 #' + story.id + ' 查看）';
+            blocks.push(sec);
+            out.stories.push({
+              id: story.id,
+              title: String((d && d.title) || story.title || '').trim(),
+              fetched: Boolean(d),
+            });
+            var imgs = (d && Array.isArray(d.images)) ? d.images : [];
+            for (var k = 0; k < imgs.length && out.images.length < 20; k++) {
+              var im = imgs[k];
+              if (!im || typeof im.url !== 'string' || !im.url || seenUrl[im.url]) continue;
+              seenUrl[im.url] = true;
+              out.images.push(im);
+            }
+          }
+          if (blocks.length) {
+            out.md = (out.md ? out.md.replace(/\s+$/, '') + '\n\n' : '') + blocks.join('\n\n');
+          }
+          return out;
+        });
+      }
+
+      /**
        * 卡片 → 精简 Markdown（M3：插入输入框 / 新会话用；标题 + 描述/重现步骤，图片走真实附件）。
        * opts.actions=true 时追加「最近动态」小节（「新建对话」用，2026-10-27；「处理」、
        * 复制 Markdown、批量下发保持原模板不变）。
@@ -1333,6 +1422,22 @@
           lines.push(acts);
         }
         return lines.join('\n');
+      }
+
+      /**
+       * 关联需求带入结果 → toast 附注（空字符串 = 本次没有关联需求）。
+       * 分开报「带入了哪几条」和「哪几条读失败」，用户能立刻判断内容全不全。
+       */
+      function storyNoteText(stories) {
+        var list = Array.isArray(stories) ? stories : [];
+        if (!list.length) return '';
+        var got = list.filter(function (x) { return x && x.fetched; });
+        var lost = list.length - got.length;
+        var out = got.length
+          ? '（已带入关联需求' + got.map(function (x) { return ' #' + x.id; }).join('、') + '）'
+          : '';
+        if (lost) out += '（' + lost + ' 条关联需求详情读取失败）';
+        return out;
       }
 
       /** 「新建对话」的图片：描述图 + 最近动态备注里的图（按 url 去重，DSH 单消息 ≤20 张）。
@@ -2683,17 +2788,29 @@
           }
         } catch (e) { /* 忽略：上下文收集失败就走默认 */ }
 
-        // 模型目录：命名空间服务 remote.session（⚠️ 不能写成 ctx.get('remote').session——
-        // ClientRemoteService 实例上没有命名空间属性；ctx.remote.session 点链访问只在
-        // ctx 代理上有效（cordis tracker.associate 转发成 ctx['remote.session']）。
-        // 官方 ModelDirectoryResolver 也是 inject "remote.session" 拿的同一服务）
+        // 模型目录（⚠️ 不能写成 ctx.get('remote').session——ClientRemoteService 裸实例上没有
+        // 命名空间属性；ctx.remote.session 点链访问只在 ctx 代理上有效，cordis tracker.associate
+        // 会转发成 ctx['remote.session']。官方 ModelDirectoryResolver 也是按同一名字 inject 的）。
+        //
+        // ⚠️⚠️ 两代方法名（2026-12-18 真机踩坑）：宿主把模型目录从 `remote.session.modelCatalog`
+        // 挪到了 `remote.models.catalog`（DSH 0.3.0-rc.3 的 typert 描述里是 modelController 服务的
+        // `models/catalog`，命名空间服务名 remote.models）。只认旧名字时 catalogP 恒为 null →
+        // 弹层模型下拉只剩「默认模型」，看起来像「插件不支持选模型」。两个名字都试，旧的作兜底。
         var catalogP = null;
-        try {
-          var nsSession = lookupService('remote.session');
-          if (nsSession && typeof nsSession.modelCatalog === 'function') {
-            catalogP = Promise.resolve(nsSession.modelCatalog());
-          }
-        } catch (e) { /* 忽略 */ }
+        var catalogSources = [
+          ['remote.models', 'catalog'],
+          ['remote.session', 'modelCatalog'],
+          ['remote.session', 'catalog'],
+        ];
+        for (var ci = 0; ci < catalogSources.length && !catalogP; ci++) {
+          try {
+            var nsCat = lookupService(catalogSources[ci][0]);
+            var fnCat = nsCat && nsCat[catalogSources[ci][1]];
+            if (typeof fnCat === 'function') {
+              catalogP = Promise.resolve(fnCat.call(nsCat));
+            }
+          } catch (e) { /* 换下一个名字 */ }
+        }
 
         // 当前会话在用模型：modelDirectories.directoryFor(cur).load() 的 current
         // （= 会话投影的模型选择，composer 选择器显示的就是它）；失败 → null（弹层回退全局默认）
@@ -5348,10 +5465,13 @@
         var withContent = !allowCarry || carry[0] !== false; // 取消带入 → 空白会话（没有附加指令）
 
         // 本机 Trae（2026-11-23）：只在「处理 / 批量处理」出现；「新建对话」仍走 DSH。
-        // 「写用例」默认选 Trae（Trae 里配了禅道 MCP，能直接把用例写进禅道）。
+        // ⚠️ 默认值（2026-12-18 用户要求：「默认选中为 DSH 会话」）：一律默认 DSH，
+        // **不再沿用上次选的 Trae**——旧逻辑一旦用 Trae 下发过一次，之后每次「处理」都
+        // 默认 Trae，想用 DSH 得每次手动切回来（用户反馈的直接原因）。
+        // 「写用例」若要写进禅道，弹层说明里明确提示改选「本地 Trae CN」（其禅道 MCP 可写入）。
         var canTrae = !insert;
         var lastTrae = readTraeLast();
-        var execTarget = useState(canTrae && (testcase || lastTrae.target === 'trae') ? 'trae' : 'dsh');
+        var execTarget = useState('dsh');
         var traeState = useState(null);      // trae.status 结果
         var traeErr = useState(null);        // 检测失败/未激活的原因
         var traeWorkspace = useState(lastTrae.workspaceDir || '');
@@ -6387,17 +6507,31 @@
               };
             });
 
-          prepared.then(function (payload) {
+          // 关联需求正文 + 需求截图（2026-12-18 用户要求「发送任务时把需求文档带入」）：
+          // DSH 链路在这里补；Trae 链路由 host 的 trae.mjs enrichTaskMd 补（在那里补能顺带
+          // 收需求里的截图并写进 task.md），所以 toTrae 时跳过，免得同一份需求拉两遍。
+          var withStory = (toTrae || (d && d.story === false))
+            ? Promise.resolve(null) // null = 不需要补，直接用 prepared 的 md/images
+            : prepared.then(function (p) {
+              return enrichWithStory(rpc, cards, p.md, p.images || []);
+            }).catch(function () { return null; }); // 补需求失败不挡下发，退回原内容
+
+          Promise.all([prepared, withStory]).then(function (both) {
+            var payload = both[0];
+            var sd = both[1];
+            var md0 = sd ? sd.md : payload.md;
+            var imgs = sd ? sd.images : (payload.images || []);
+            var storyNote = storyNoteText(sd ? sd.stories : null);
             // DSH 目标没有 Trae 的禅道 MCP：按 purpose 给 agent 一个任务头（只生成/分析，不写禅道）。
             // Trae 目标由 host 的 purpose 拼完整指令（含 MCP 写用例）。
             var md = (!toTrae && DSH_PURPOSE_HEADERS[purpose])
-              ? (DSH_PURPOSE_HEADERS[purpose] + payload.md)
-              : payload.md;
+              ? (DSH_PURPOSE_HEADERS[purpose] + md0)
+              : md0;
             md = appendInstruction(md, d.instr); // 附加指令拼到任务背景末尾（三条链路统一走这里）
             // 本机 Trae：不建 DSH 会话，直接交 host 写任务文件 + 发送到 Trae 桥接
             if (toTrae) {
               choice.purpose = purpose;
-              return dispatchToTrae(rpc, md, payload.images, choice, cards, d.activeAcct).then(function (r) {
+              return dispatchToTrae(rpc, md, imgs, choice, cards, d.activeAcct).then(function (r) {
                 if (r && r.ok) {
                   // Trae 的进度 DSH 看不到：发送成功即把卡片标记为「处理中」，
                   // 让列表/看板/快捷筛选立刻变化；完成后由用户手动标记「已完成/已结束」。
@@ -6415,8 +6549,8 @@
             }
             if (!d.md && insert) toast[1]({ text: '正在新建会话并跳转…', sticky: true });
             var run = insert
-              ? insertToNewSession(md, payload.images, choice)
-              : dispatchToNewSession(md, payload.images, choice);
+              ? insertToNewSession(md, imgs, choice)
+              : dispatchToNewSession(md, imgs, choice);
             return Promise.resolve(run).then(function (r) {
               if (r && r.ok) {
                 // 成功即记住本次完整配置（工作区/模型/指令）——卡片 ⚡「极速重发」用它跳过弹层
@@ -6434,11 +6568,12 @@
                 }
                 toast[1](r.message
                   + (purpose !== 'fix' ? '（' + meta.label + '）' : '')
+                  + storyNote
                   + (payload.error ? '（详情读取失败，仅带入标题与摘要）' : ''));
                 return;
               }
               var msg = r && r.message ? r.message + '，已改为插入当前会话' : '新会话不可用，已改为插入当前会话';
-              return insertToCurrentChat(md, payload.images).then(function (x) {
+              return insertToCurrentChat(md, imgs).then(function (x) {
                 if (x.mode === 'clipboard') {
                   toast[1](msg + (x.failed ? '（复制失败，请手动复制）' : '（已复制到剪贴板）'));
                 } else {
@@ -7361,6 +7496,11 @@
         actionsToMarkdown: actionsToMarkdown,
         insertImagesOf: insertImagesOf,
         prepareInsertPayload: prepareInsertPayload,
+        // 关联需求带入（2026-12-18）：任务/Bug 挂的需求正文与截图一起进任务背景
+        storyRefOf: storyRefOf,
+        storySectionMarkdown: storySectionMarkdown,
+        enrichWithStory: enrichWithStory,
+        storyNoteText: storyNoteText,
         MD_ACTIONS_MAX: MD_ACTIONS_MAX,
         // 自动轮询 + 在线/离线状态 + 新指派检测（Idea 1，2026-10-25）
         POLL_INTERVAL_MS: POLL_INTERVAL_MS,

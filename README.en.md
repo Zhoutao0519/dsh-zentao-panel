@@ -89,6 +89,11 @@ over again, then go back and update the status. The middle step loses informatio
 - **Process**: pick a workspace, provider/model and reasoning effort (defaulted to the current session's
   choice) in a dialog, then a new session is created and the task background is **sent automatically in
   the background**. The view does not jump; the card gains a session chip and live status.
+  The execution target defaults to **DSH session** — a previous "local Trae" pick is not carried over.
+- **A linked story comes along**: when a task or bug is filed under a story, dispatching it to DSH reads
+  that story and appends its body as a `linked story #id: title` section, with the story's own
+  screenshots attached as images (the task body is often one line; the real requirement lives in the
+  story). A failed story read never blocks the dispatch — the result toast says which one could not be read.
 - **New conversation**: same dialog, but it **jumps** to the new session and **does not send** — the
   draft is ready for you to review. The "bring task background" toggle (on by default, remembered)
   controls whether title, description, recent activity (up to 30 entries) and screenshots are filled in;

@@ -221,6 +221,93 @@ check('插入准备：详情读取失败 → 退列表摘要、标 error（插�
 const prepThrow = await mod._test.prepareInsertPayload(insCard, null, () => Promise.reject(new Error('network down')));
 check('插入准备：RPC 抛错同样退摘要不 reject', prepThrow.error === 'network down' && prepThrow.md.includes('列表摘要…'));
 
+// ── 关联需求带入（2026-12-18 用户要求：发送任务时把需求文档带来）──
+// 真机场景（截图 #6676）：任务正文只有一句，真正要做的东西在关联需求 #3755 里。
+check('storyRefOf：任务/Bug 带 storyId → 引用；需求卡片自身不算',
+  mod._test.storyRefOf({ kind: 'task', id: 6676, storyId: 3755, storyTitle: '绩效记录' })
+    ?.id === 3755
+  && mod._test.storyRefOf({ kind: 'bug', id: 1 }, { storyId: '3628' })?.id === 3628
+  && mod._test.storyRefOf({ kind: 'story', id: 3755 }) === null
+  && mod._test.storyRefOf({ kind: 'task', id: 9 }) === null);
+{
+  const sec = mod._test.storySectionMarkdown(
+    { id: 3755, title: '绩效记录数据期望' },
+    { title: '绩效记录数据期望', desc: '增加人员筛选 [图片：9.png]' },
+  );
+  check('关联需求小节：标题带需求 id/标题 + 正文去图片占位符',
+    sec.startsWith('### 关联需求 #3755：绩效记录数据期望')
+    && sec.includes('增加人员筛选') && !sec.includes('[图片'));
+  check('关联需求小节：需求无正文时给明确说明（不静默留空）',
+    mod._test.storySectionMarkdown({ id: 7, title: '' }, { desc: '' }).includes('该需求没有文字描述'));
+
+  const storyDetail = {
+    title: '绩效记录数据期望', desc: '需求正文：增加人员筛选',
+    images: [{ url: 'http://z/file-read-9.png', name: '9.png' }],
+  };
+  const calls = [];
+  const sd = await mod._test.enrichWithStory(
+    (ep, payload) => { calls.push(payload); return Promise.resolve({ ok: true, value: storyDetail }); },
+    [{ kind: 'task', id: 6676, title: '绩效记录文档优化', storyId: 3755, storyTitle: '绩效记录数据期望' }],
+    '## 禅道任务 #6676：绩效记录文档优化',
+    [{ url: 'http://z/file-read-1.png', name: '1.png' }],
+  );
+  check('enrichWithStory：按 storyId 拉 zentao.detail(kind=story) 并把正文拼到末尾',
+    calls.length === 1 && calls[0].kind === 'story' && calls[0].id === 3755
+    && sd.md.includes('### 关联需求 #3755：绩效记录数据期望')
+    && sd.md.includes('需求正文：增加人员筛选')
+    && sd.md.startsWith('## 禅道任务 #6676'));
+  check('enrichWithStory：需求里的截图追加在卡片图之后（按 url 去重）',
+    sd.images.length === 2 && sd.images[0].url.includes('file-read-1.png')
+    && sd.images[1].url.includes('file-read-9.png'));
+  check('enrichWithStory：stories 记录 id/标题/fetched（结果文案用）',
+    sd.stories.length === 1 && sd.stories[0].id === 3755 && sd.stories[0].fetched === true);
+
+  // 详情读失败：不挡下发，小节里写明、stories.fetched=false
+  const sdFail = await mod._test.enrichWithStory(
+    () => Promise.resolve({ ok: false, error: { message: '不存在' } }),
+    [{ kind: 'bug', id: 5, storyId: 8, storyTitle: '挂的需求' }], '## 保持原文', [],
+  );
+  check('enrichWithStory：需求详情读失败仍下发 + 小节标注读取失败',
+    sdFail.md.includes('## 保持原文') && sdFail.md.includes('关联需求 #8')
+    && sdFail.md.includes('需求详情读取失败')
+    && sdFail.stories[0].fetched === false);
+
+  // 正文里已有该需求（重复下发/自定义模板）→ 不重复拼、不重复拉两次图
+  const sdDup = await mod._test.enrichWithStory(
+    () => Promise.resolve({ ok: true, value: storyDetail }),
+    [{ kind: 'task', id: 6676, storyId: 3755 }],
+    '## 已有内容\n\n### 关联需求 #3755：绩效记录数据期望\n需求正文：增加人员筛选', [],
+  );
+  check('enrichWithStory：正文已含该关联需求 → 不重复拼小节、stories 为空',
+    sdDup.md === '## 已有内容\n\n### 关联需求 #3755：绩效记录数据期望\n需求正文：增加人员筛选'
+    && sdDup.stories.length === 0);
+
+  // 无关联需求 / 无 rpc：原样返回，不发 RPC
+  let noRpc = 0;
+  const sdNone = await mod._test.enrichWithStory(
+    () => { noRpc++; return Promise.resolve({ ok: true, value: {} }); },
+    [{ kind: 'story', id: 1, title: '需求本身' }], 'MD', [],
+  );
+  check('enrichWithStory：无关联需求时原样返回、不发 RPC',
+    noRpc === 0 && sdNone.md === 'MD' && sdNone.stories.length === 0);
+
+  // 图片总数仍受 DSH 单消息 20 张上限约束
+  const manyImgs = Array.from({ length: 25 }, (_, i) => ({ url: 'http://z/file-read-s' + i + '.png', name: 's' + i + '.png' }));
+  const sdCap = await mod._test.enrichWithStory(
+    () => Promise.resolve({ ok: true, value: { desc: 'x', images: manyImgs } }),
+    [{ kind: 'task', id: 1, storyId: 2 }], 'MD',
+    Array.from({ length: 18 }, (_, i) => ({ url: 'http://z/file-read-c' + i + '.png', name: 'c' + i + '.png' })),
+  );
+  check('enrichWithStory：合并后图片总数仍 ≤20 张（DSH 单消息上限）',
+    sdCap.images.length === 20 && sdCap.images[0].url.includes('file-read-c0'));
+
+  check('storyNoteText：报带入了哪几条 + 哪几条读失败',
+    mod._test.storyNoteText([{ id: 1, fetched: true }, { id: 2, fetched: false }])
+      === '（已带入关联需求 #1）（1 条关联需求详情读取失败）'
+    && mod._test.storyNoteText([]) === ''
+    && mod._test.storyNoteText(null) === '');
+}
+
 // ── 真实图片附件管线（conversation.createDrafts + facade.addAttachments）──
 const base64Png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01]).toString('base64');
 const images = mod._test.imagesOf(
@@ -331,6 +418,44 @@ check('collectDispatchContext 读全局默认与当前会话在用模型',
   && dc.currentModel && dc.currentModel.provider === 'custom' && dc.currentModel.reasoningEffort === 'mid');
 check('mock 复现真机形态：ctx.get("remote") 裸实例上没有 .session 属性（2026-10-24 真机 bug 的前提）',
   ctx.get('remote').session === undefined);
+
+// ── 模型目录两代方法名（2026-12-18）：DSH 0.3.0-rc.3 把目录挪到 remote.models.catalog，
+// 只认 remote.session.modelCatalog 时下拉只剩「默认模型」（真机「选不了模型」的根因）
+{
+  const savedGet2 = ctx.get;
+  ctx.get = function (name) {
+    if (name === 'remote.models') return { catalog: async () => fakeCatalog };
+    if (name === 'remote') return { namespaces: new Map() };
+    return undefined;
+  };
+  const dcNew = await mod._test.collectDispatchContext();
+  check('collectDispatchContext 认得新方法名 remote.models.catalog（0.3.x 模型目录）',
+    dcNew.modelGroups.length === 2 && dcNew.modelGroups[0].models[0].id === 'deepseek-chat'
+    && dcNew.modelGroups[0].models[0].efforts.length === 2
+    && dcNew.modelGroups[1].models[0].id === 'glm-4.6'
+    && dcNew.modelDefault && dcNew.modelDefault.model === 'deepseek-chat');
+  // 两代并存时优先新名字，不能重复取
+  let oldCalls = 0, newCalls = 0;
+  ctx.get = function (name) {
+    if (name === 'remote.models') return { catalog: async () => { newCalls++; return fakeCatalog; } };
+    if (name === 'remote.session') return { modelCatalog: async () => { oldCalls++; return fakeCatalog; } };
+    if (name === 'remote') return { namespaces: new Map() };
+    return undefined;
+  };
+  await mod._test.collectDispatchContext();
+  check('两代方法名并存时优先 remote.models.catalog，不再白跑旧接口',
+    newCalls === 1 && oldCalls === 0, `new=${newCalls} old=${oldCalls}`);
+  // 只有旧名字（老 DSH）仍可用
+  ctx.get = function (name) {
+    if (name === 'remote.session') return { modelCatalog: async () => fakeCatalog };
+    if (name === 'remote') return { namespaces: new Map() };
+    return undefined;
+  };
+  const dcOld = await mod._test.collectDispatchContext();
+  check('只有旧方法名 remote.session.modelCatalog 时（老 DSH）照常解析',
+    dcOld.modelGroups.length === 2 && dcOld.modelGroups[1].models[0].id === 'glm-4.6');
+  ctx.get = savedGet2;
+}
 
 // ── 「处理」下发：create 传所选工作区；selectModel 按会话设置所选模型/思考强度 ──
 // 2026-10-24 用户要求「处理后不自动跳转新会话」：dispatch 只 retain（后台保活供
@@ -2966,6 +3091,7 @@ const dd = TT.DispatchDialog({
 const ddText = flatNodes(dd.children).map(textOf).join('');
 check('处理弹层：出现「执行方式」与「本地 Trae CN」选项',
   ddText.includes('执行方式') && ddText.includes('本地 Trae CN'));
+// 2026-12-18 用户要求「默认选中为 DSH 会话」：上次选过 Trae 也不再沿用
 TT.saveTraeLast({ target: 'trae', workspaceDir: 'D:\\project\\x' });
 const ddTrae = TT.DispatchDialog({
   card: { kind: 'bug', id: 1, title: '测试 Bug' }, images: [], md: '任务背景',
@@ -2973,9 +3099,23 @@ const ddTrae = TT.DispatchDialog({
   onSend() {}, onClose() {}, activeAcct: 'acct', lazy: false,
 });
 const ddTraeText = flatNodes(ddTrae.children).map(textOf).join('');
-check('Trae 工作区：目录输入旁有「选择…」文件选择器',
-  ddTraeText.includes('Trae 工作区目录') && ddTraeText.includes('选择…'));
+const ddExecSel = flatNodes(ddTrae.children).find((n) => n.type === 'select' && n.props && n.props.value === 'dsh');
+check('执行方式默认 DSH 会话：上次选过 Trae 也不沿用（默认值恒为 dsh）',
+  Boolean(ddExecSel) && !ddTraeText.includes('Trae 工作区目录'));
 TT.saveTraeLast({ target: 'dsh' });
+// 手动切到 Trae 时才出现 Trae 专属字段（工作区目录 / 选择器 / 模式）
+{
+  // 直接把弹层的执行方式下拉切到 trae（onChange 后重渲染），验证 Trae 专属字段仍完整
+  const ddT = TT.DispatchDialog({
+    card: { kind: 'bug', id: 1, title: '测试 Bug' }, images: [], md: '任务背景',
+    intent: 'dispatch', rpc: async () => ({ ok: true, value: { available: true } }),
+    onSend() {}, onClose() {}, activeAcct: 'acct', lazy: false,
+  });
+  const sel = flatNodes(ddT.children).find((n) => n.type === 'select' && n.props && typeof n.props.onChange === 'function'
+    && flatNodes(n.children).some((o) => o.type === 'option' && o.props && o.props.value === 'trae'));
+  check('执行方式下拉可切到 trae（选项齐全：DSH 会话 / 本地 Trae CN）',
+    Boolean(sel) && flatNodes(sel.children).filter((o) => o.type === 'option').length === 2);
+}
 const ddCase = TT.DispatchDialog({
   card: { kind: 'task', id: 6534, title: 'goflow 尾款账单优化', storyId: 3628, storyTitle: '现结部分 有尾款的情况' },
   images: [], md: '需求背景', purpose: 'testcases',
@@ -2983,10 +3123,10 @@ const ddCase = TT.DispatchDialog({
   onSend() {}, onClose() {}, activeAcct: 'acct', lazy: false,
 });
 const ddCaseText = flatNodes(ddCase.children).map(textOf).join('');
-check('写用例弹层：标题指向关联需求 + 提示禅道 MCP',
+check('写用例弹层：标题指向关联需求 + 提示禅道 MCP + 默认仍是 DSH（可手动切 Trae）',
   ddCaseText.includes('写用例：需求 #3628')
   && ddCaseText.includes('禅道 MCP')
-  && ddCaseText.includes('发送到 Trae 写用例'));
+  && ddCaseText.includes('发送（DSH 仅出草稿）'));
 const ddAnalysis = TT.DispatchDialog({
   card: { kind: 'task', id: 6559, title: 'goflow 签约主体优化' },
   images: [], md: '需求背景', purpose: 'test-analysis',
